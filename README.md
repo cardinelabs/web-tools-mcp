@@ -2,7 +2,13 @@
 
 Give Claude, Cursor, VS Code or any MCP client six web data tools with one URL: crawl a site to Markdown, audit technical SEO, detect a site's tech stack, read Shopify and WooCommerce prices, read RSS feeds and list company job openings.
 
+[![cardinelabs/web-tools-mcp MCP server](https://glama.ai/mcp/servers/cardinelabs/web-tools-mcp/badges/score.svg)](https://glama.ai/mcp/servers/cardinelabs/web-tools-mcp)
+
 Every tool runs a maintained Cardine Labs actor in **your own Apify account**, with a hard cap on what a single call can spend.
+
+## Try it on Glama
+
+On the [Glama listing](https://glama.ai/mcp/servers/cardinelabs/web-tools-mcp) you can browse the server's tools, check its quality score and test it online with [MCP Inspector](https://glama.ai/mcp/inspector).
 
 ## Tools
 
