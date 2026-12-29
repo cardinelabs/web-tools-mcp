@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/cardinelabs/web-tools-mcp/main/assets/firma-arancio-su-scuro.png">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/cardinelabs/web-tools-mcp/main/assets/firma-arancio-su-chiaro.png">
+  <img src="https://raw.githubusercontent.com/cardinelabs/web-tools-mcp/main/assets/firma-arancio-su-chiaro.png" alt="Cardine Labs" width="360">
+</picture>
+
 # Web Data Tools MCP Server
 
 Give Claude, Cursor, VS Code or any MCP client six web data tools with one URL: crawl a site to Markdown, audit technical SEO, detect a site's tech stack, read Shopify and WooCommerce prices, read RSS feeds and list company job openings.
