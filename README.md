@@ -59,9 +59,9 @@ Then ask, for example:
 
 ## Pricing
 
-- **$0.01 per successful tool call** for the gateway. Calls that return no results are not charged.
+- **$0.01 per successful tool call** for the gateway. Calls that return no results, or only partial ones because the run failed or was stopped, are not charged.
 - Plus the events of the actor the tool runs, at its Store price (for example $0.80 per 1,000 pages crawled).
-- Each call has a spending cap of **$0.25**, so one prompt can't run up a bill.
+- Each actor run has a spending cap of **$0.25** (up to **$0.26** per call with the gateway fee). If you disconnect, or after 4 minutes, the run is stopped so it doesn't keep spending.
 
 A normal (non-Standby) run only lists the tools and is free.
 

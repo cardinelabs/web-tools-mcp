@@ -110,14 +110,14 @@ export const TOOLS: ToolDef[] = [
 // Keeps the answer inside a typical client's context window.
 export const MAX_RESPONSE_CHARS = 60_000;
 
-export function formatResult(tool: ToolDef, items: Item[], runUrl: string): string {
+export function formatResult(tool: ToolDef, items: Item[], runUrl: string, extra: Item = {}): string {
   let picked = items.map(tool.pick);
   // One very long page must not push the others out: long texts are shortened first, then items are dropped.
   for (const max of [30_000, 15_000, 8_000, 5_000]) {
     if (JSON.stringify(picked).length <= MAX_RESPONSE_CHARS - 1000) break;
     picked = picked.map((i) => Object.fromEntries(Object.entries(i).map(([k, v]) => [k, typeof v === 'string' && v.length > max ? `${v.slice(0, max)}\n[cut: ${v.length - max} more characters in the run]` : v])));
   }
-  const header = { tool: tool.name, actor: tool.actor, items: picked.length, run: runUrl };
+  const header = { tool: tool.name, actor: tool.actor, items: picked.length, run: runUrl, ...extra };
   let out = JSON.stringify({ ...header, results: picked });
   let n = picked.length;
   while (out.length > MAX_RESPONSE_CHARS && n > 1) {
