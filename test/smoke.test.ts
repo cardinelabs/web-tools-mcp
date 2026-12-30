@@ -46,3 +46,12 @@ test('large results are truncated with a note', () => {
   assert.match(parsed.truncated, /^showing \d+ of 50/);
   assert.equal(parsed.results[0].chunks, undefined);
 });
+
+test('one very long page does not hide the others and the answer stays valid JSON', () => {
+  const tool = TOOLS.find((t) => t.name === 'crawl_to_markdown')!;
+  const items = Array.from({ length: 5 }, (_, i) => ({ url: `https://x.com/${i}`, title: 't', markdown: 'x'.repeat(i ? 2000 : 200_000) }));
+  const out = formatResult(tool, items, 'r');
+  assert.ok(out.length <= MAX_RESPONSE_CHARS);
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.results.length, 5); assert.match(parsed.results[0].markdown, /\[cut: \d+ more characters/);
+});

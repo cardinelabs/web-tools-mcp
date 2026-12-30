@@ -92,18 +92,18 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'search_company_jobs',
     title: 'Search company job openings',
-    description: 'List open roles from company career pages on Greenhouse, Lever and Ashby: title, location, remote, department, seniority and apply URL. Companies are given as "greenhouse:stripe", "lever:netflix" or "ashby:ramp".',
+    description: 'List open roles from company career pages on Greenhouse, Lever and Ashby: title, location, remote, department, seniority, salary when listed and apply URL. Companies are given as "greenhouse:stripe", "lever:netflix" or "ashby:ramp".',
     actor: 'cardine-labs/jobs-aggregator-eu',
     shape: {
       companies: z.array(z.string().regex(/^(greenhouse|lever|ashby):[A-Za-z0-9_.-]+$/)).min(1).max(20).describe('Companies as "<ats>:<board>", e.g. "greenhouse:stripe" (1-20)'),
-      keywords: z.array(z.string()).max(10).optional().describe('Keep only roles whose title matches any of these words'),
-      locations: z.array(z.string()).max(10).optional().describe('Keep only roles in these locations'),
+      keywords: z.array(z.string()).max(10).optional().describe('Keep only roles with any of these words in the title, department or description'),
+      locations: z.array(z.string()).max(10).optional().describe('Keep only roles in these locations (remote roles are always kept)'),
       remoteOnly: z.boolean().optional().describe('Only remote roles'),
       maxJobs: z.number().int().min(1).max(200).optional().describe('Jobs to return, 1-200 (default 50)'),
     },
     buildInput: (a) => ({ companies: a.companies, keywords: a.keywords, locations: a.locations, remoteOnly: a.remoteOnly ?? false, onlyNew: false, includeArbeitnow: false, maxJobs: cap(a.maxJobs, 50, 200) }),
     maxItems: (a) => cap(a.maxJobs, 50, 200),
-    pick: (i) => keep(i, ['company', 'title', 'location', 'remote', 'department', 'seniority', 'employmentType', 'url', 'postedAt', 'source']),
+    pick: (i) => keep(i, ['company', 'title', 'location', 'remote', 'department', 'seniority', 'employmentType', 'salary', 'url', 'postedAt', 'source']),
   },
 ];
 
@@ -111,7 +111,12 @@ export const TOOLS: ToolDef[] = [
 export const MAX_RESPONSE_CHARS = 60_000;
 
 export function formatResult(tool: ToolDef, items: Item[], runUrl: string): string {
-  const picked = items.map(tool.pick);
+  let picked = items.map(tool.pick);
+  // One very long page must not push the others out: long texts are shortened first, then items are dropped.
+  for (const max of [30_000, 15_000, 8_000, 5_000]) {
+    if (JSON.stringify(picked).length <= MAX_RESPONSE_CHARS - 1000) break;
+    picked = picked.map((i) => Object.fromEntries(Object.entries(i).map(([k, v]) => [k, typeof v === 'string' && v.length > max ? `${v.slice(0, max)}\n[cut: ${v.length - max} more characters in the run]` : v])));
+  }
   const header = { tool: tool.name, actor: tool.actor, items: picked.length, run: runUrl };
   let out = JSON.stringify({ ...header, results: picked });
   let n = picked.length;
@@ -119,5 +124,6 @@ export function formatResult(tool: ToolDef, items: Item[], runUrl: string): stri
     n = Math.max(1, Math.floor(n * 0.8));
     out = JSON.stringify({ ...header, truncated: `showing ${n} of ${picked.length}; open the run for the full dataset`, results: picked.slice(0, n) });
   }
-  return out.length > MAX_RESPONSE_CHARS ? out.slice(0, MAX_RESPONSE_CHARS) : out;
+  if (out.length <= MAX_RESPONSE_CHARS) return out;
+  return JSON.stringify({ ...header, truncated: 'the result is too large to show here; open the run for the full dataset', results: [] });
 }

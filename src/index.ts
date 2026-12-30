@@ -19,11 +19,15 @@ const text = (t: string, isError = false): Result => ({ content: [{ type: 'text'
 async function runTool(tool: ToolDef, args: unknown): Promise<Result> {
   const run = await Actor.call(tool.actor, tool.buildInput(args), { waitSecs: WAIT_SECS, maxTotalChargeUsd: MAX_CHARGE_PER_CALL_USD } as never);
   const runUrl = `https://console.apify.com/view/runs/${run.id}`;
+  // Still working after the wait: the caller can open the run later. Nothing is charged for this call.
+  if (run.status === 'READY' || run.status === 'RUNNING') {
+    return text(`${tool.actor} is still running after ${WAIT_SECS / 60} minutes. Ask for fewer pages or sites, or open the run to see the results when it ends: ${runUrl}`, true);
+  }
   const { items } = await Actor.apifyClient.dataset(run.defaultDatasetId).listItems({ limit: tool.maxItems(args), clean: true });
   if (run.status !== 'SUCCEEDED' && items.length === 0) {
-    return text(`The ${tool.actor} run ended with status ${run.status} and returned no results. Details: ${runUrl}`, true);
+    return text(`The ${tool.actor} run ended with status ${run.status} and returned no results.${run.statusMessage ? ` Reason: ${run.statusMessage}` : ''} Details: ${runUrl}`, true);
   }
-  await Actor.charge({ eventName: 'tool-call' });
+  if (items.length) await Actor.charge({ eventName: 'tool-call' }); // calls with no results are free
   const note = run.status === 'SUCCEEDED' ? '' : `\n(Run status ${run.status}: results may be partial.)`;
   return text(formatResult(tool, items as Record<string, unknown>[], runUrl) + note);
 }
@@ -61,7 +65,7 @@ if (process.env.APIFY_META_ORIGIN !== 'STANDBY') {
   const port = Number(process.env.ACTOR_WEB_SERVER_PORT ?? process.env.APIFY_CONTAINER_PORT ?? 3000);
   createServer(async (req, res) => {
     if (req.headers['x-apify-container-server-readiness-probe']) { res.end('ok'); return; }
-    const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    const path = (req.url ?? '/').split('?')[0].replace(/(.)\/+$/, '$1'); // "/mcp/" works too
     if (path !== '/mcp') { res.writeHead(path === '/' ? 200 : 404, { 'content-type': 'text/plain' }).end(INFO); return; }
     if (req.method !== 'POST') {
       res.writeHead(405, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed: use POST.' }, id: null }));
