@@ -4,7 +4,7 @@
   "description": "MCP server on Apify Standby: crawl to Markdown, SEO audit, tech stack, shop prices, RSS feeds and company jobs as tools for AI agents.",
   "type": "module",
   "license": "MIT",
-  "author": "Edoardo D'Alesio (Cardine Labs)",
+  "author": "Cardine Labs",
   "scripts": {
     "start": "tsx src/index.ts",
     "build": "tsc --noEmit",
