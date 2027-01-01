@@ -1,6 +1,6 @@
 {
   "name": "cardine-labs-web-tools-mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "MCP server on Apify Standby: SEO audit, redirect checks, SPF and DMARC of many domains, and five web data tools.",
   "type": "module",
   "license": "MIT",

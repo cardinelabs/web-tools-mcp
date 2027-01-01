@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { TOOLS, about, fit, formatResult, type Item, type ToolDef } from './tools.ts';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.2.1';
 export const MAX_INNER_RUN_CHARGE_USD = 0.25; // spending cap passed to the inner actor run only; excludes the gateway fee
 export const TOOL_CALL_FEE_USD = 0.01; // gateway pay-per-event fee for tool-call
 export const MAX_TOTAL_CALL_COST_USD = MAX_INNER_RUN_CHARGE_USD + TOOL_CALL_FEE_USD;
@@ -19,7 +19,8 @@ const TERMINAL_STATUSES = new Set(['SUCCEEDED', 'FAILED', 'TIMED-OUT', 'ABORTED'
 export const INSTRUCTIONS = `Website checks and web data. Every tool runs an Actor in the user's own Apify account and costs money: at most $${MAX_TOTAL_CALL_COST_USD.toFixed(2)} per call, $0.10 for a site audit of 30 pages. Say so before many calls or large ones.
 - audit_seo: what is broken on one site. check_redirects: do old addresses lead to the right pages, for example after a migration. audit_domain_email: SPF, DKIM, DMARC, expiry and certificate for a list of domains.
 - Start from "message" and "summary"; "results" holds the single rows. An empty "results" means that nothing was found in what was read: "summary" says how much that was, and which sources failed.
-- Some parts of an answer name what nobody looked at: "coverage", "failed", "error", "invalid", "partial", "stoppedAtLimit", "truncated", "mapLinesLeftOut", "badRedirectMapLines", "sitemapNotes", "summaryNote", and every name that starts with "not". Report it as not checked, never as fine.
+- "cost" is what the call cost, when the whole run could be counted.
+- Some parts of an answer name what nobody looked at: "coverage", "failed", "invalid", "invalidUrls", "partial", "stoppedAtLimit", "truncated", "mapLinesLeftOut", "badRedirectMapLines", "sitemapNotes", "summaryNote", "notAddresses", "notRead", "notChecked", "notAudited", "notRechecked", and "error" on a source, a shop or a website. Report it as not checked, never as fine. The "error" count under "verdicts" is different: those are faults that were found.
 - "sinceLastRun", in audit_seo and audit_domain_email, compares with the previous call of the same tool on the same site or domain. Scheduled runs of those two Actors keep a history of their own.`;
 
 export const INFO = `Cardine Labs Website Checks ${VERSION}. MCP endpoint: POST /mcp (Streamable HTTP). Tools: ${TOOLS.map((t) => t.name).join(', ')}.`;
@@ -33,6 +34,7 @@ export interface RunLike {
   statusMessage?: string;
   defaultDatasetId: string;
   defaultKeyValueStoreId?: string;
+  pricingInfo?: unknown;
 }
 
 export interface ChargeResultLike {
@@ -115,6 +117,16 @@ function rejectPayloadTooLarge(req: IncomingMessage, res: ServerResponse, messag
 const usd = (n: number) => `$${n.toFixed(2)}`;
 const NO_FEE = `The gateway did not charge its ${usd(TOOL_CALL_FEE_USD)} fee.`;
 const INNER_COST = `Work the inner Actor already did is still billed to your Apify account (capped at ${usd(MAX_INNER_RUN_CHARGE_USD)} for the run).`;
+
+/** What the call cost, from the price list the run carries. Counted by us: Apify's own counter is still at zero in the seconds after a run. */
+export function cost(tool: ToolDef, run: RunLike, summary: unknown, rows: Item[], args: unknown, fee: boolean | 'unsure'): Item {
+  const list = run.pricingInfo as { pricingPerEvent?: { actorChargeEvents?: Record<string, { eventPriceUsd?: number } | undefined> } } | undefined;
+  const price = list?.pricingPerEvent?.actorChargeEvents?.[tool.billed.event]?.eventPriceUsd, n = tool.billed.count(summary, rows, args);
+  if (typeof price !== 'number' || typeof n !== 'number' || !Number.isFinite(n)) return {};
+  const inner = Math.min(n * price, MAX_INNER_RUN_CHARGE_USD), money = (x: number) => `$${Number(x.toFixed(4))}`;
+  return { cost: `about ${money(inner + (fee ? TOOL_CALL_FEE_USD : 0))}: ${n} ${tool.billed.what} at ${money(price)}${n * price > MAX_INNER_RUN_CHARGE_USD ? `, capped at ${usd(MAX_INNER_RUN_CHARGE_USD)}` : ''}, ${fee === 'unsure' ? `and perhaps ${usd(TOOL_CALL_FEE_USD)} for the call` : fee ? `and ${usd(TOOL_CALL_FEE_USD)} for the call` : 'and no fee for the call'}` };
+}
+
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
 // Stops a run we no longer wait for. The state we know may be old, so it is read again first:
@@ -211,7 +223,8 @@ export async function runTool(
 
   if (run.status !== 'SUCCEEDED') {
     if (items.length === 0) {
-      const { message, summaryNote: _, ...rest } = told as Item; // nothing was read: the reason says it all
+      const { message, summaryNote: lost, ...rest } = told as Item; // nothing was read: the reason says it all
+      if (lost && /"summary"/.test(String(message))) rest.summaryNote = lost; // the reason points to a summary that is not here
       return text(`The ${tool.actor} run ended with status ${run.status} and returned no results.${message ? ` Reason: ${message}` : ''}${stopNote ? ` ${stopNote}` : ''} Details: ${runUrl}${Object.keys(rest).length ? `\n${JSON.stringify(fit(rest, 8_000))}` : ''}`, true);
     }
     // The caller already paid the inner Actor for these items: hand them over, without the gateway fee.
@@ -219,18 +232,21 @@ export async function runTool(
   }
 
   // Formatted before charging: a formatting error must never cost money.
-  const answer = formatResult(tool, items, runUrl, told, args, total);
-  if ((JSON.parse(answer) as { results: unknown[] }).results.length === 0) return text(answer); // nothing to show, nothing to pay
+  const say = (fee: boolean | 'unsure', note = '') => formatResult(tool, items, runUrl, { ...(note ? { notice: note } : {}), ...told, ...cost(tool, run, summary, items, args, fee) }, args, total);
+  const answer = say(true);
+  if ((JSON.parse(answer) as { results: unknown[] }).results.length === 0) return text(say(false)); // nothing to show, nothing to pay
   let notice = '';
+  let paid: boolean | 'unsure' = true;
   try {
     // One attempt only: the SDK updates its own counters before the request, so a retry could charge twice.
     const bill = await deps.charge({ eventName: 'tool-call', idempotencyKey: `tool-call-${run.id}`, ...(ctx.requestId ? { requestId: ctx.requestId } : {}) });
+    paid = bill.chargedCount > 0;
     if (bill.eventChargeLimitReached) notice = bill.chargedCount ? 'The spending limit of the gateway is now reached.' : `The spending limit of the gateway is reached. ${NO_FEE}`;
   } catch (e) {
     deps.logWarn?.(`Charge not confirmed for run ${run.id}: ${(e as Error).message}`);
-    notice = `The ${usd(TOOL_CALL_FEE_USD)} gateway fee could not be confirmed and will not be tried again.`;
+    notice = `The ${usd(TOOL_CALL_FEE_USD)} gateway fee could not be confirmed and will not be tried again.`; paid = 'unsure';
   }
-  return text(notice ? formatResult(tool, items, runUrl, { notice, ...told }, args, total) : answer);
+  return text(notice || paid !== true ? say(paid, notice) : answer);
 }
 
 export function buildServer(deps: GatewayDeps, ctx: RunCallContext = {}): McpServer {

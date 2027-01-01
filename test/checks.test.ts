@@ -2,8 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { INSTRUCTIONS, VERSION, runTool, type GatewayDeps } from '../src/gateway.ts';
-import { DOMAIN_LIMIT, MAX_RESPONSE_CHARS, MAX_SUMMARY_CHARS, TOOLS, fit, type Item } from '../src/tools.ts';
+import { INSTRUCTIONS, VERSION, cost, runTool, type GatewayDeps } from '../src/gateway.ts';
+import { AUDIT_LIMIT, SHOP_LIMIT, DOMAIN_LIMIT, MAX_RESPONSE_CHARS, MAX_SUMMARY_CHARS, TOOLS, fit, type Item } from '../src/tools.ts';
 
 const tool = (n: string) => TOOLS.find((t) => t.name === n)!;
 function world(o: { items?: Item[]; summary?: unknown; message?: string; status?: string; total?: number } = {}) {
@@ -77,7 +77,7 @@ test('domains: worst first, unread ones on top, fixes kept, and a full list fits
 
 test('fit never drops anything in silence', () => {
   const small = { a: [1, 2, 3], b: 'x' }; assert.equal(fit(small), small);
-  for (const n of [100, 400, 5000]) { const out = fit({ toDo: Array.from({ length: n }, (_, i) => ({ what: `thing ${i}`, examples: Array.from({ length: 5 }, () => 'https://www.example.com/a/rather/long/address/of/a/page') })) }); const l = out.toDo as unknown[]; assert.ok(JSON.stringify(out).length <= MAX_SUMMARY_CHARS); assert.equal(l.at(-1), `[${n - (l.length - 1)} more in the run]`); }
+  for (const n of [100, 400, 5000]) { const out = fit({ toDo: Array.from({ length: n }, (_, i) => ({ what: `thing ${i}`, examples: Array.from({ length: 5 }, () => 'https://www.example.com/a/rather/long/address/of/a/page') })) }); const l = out.toDo as unknown[]; assert.ok(JSON.stringify(out).length <= MAX_SUMMARY_CHARS); assert.equal(l.at(-1), `[${n - (l.length - 1)} more]`); }
   // One long pasted line is shortened, and the rest of the summary stays.
   const out = fit({ toDo: [{ what: 'a' }], badRedirectMapLines: ['x'.repeat(30_000)], notRead: { count: 3 } }); assert.deepEqual(out.notRead, { count: 3 }); assert.equal((out.toDo as unknown[]).length, 1); assert.match(JSON.stringify(out), /cut: 29600 more characters/);
 });
@@ -88,8 +88,8 @@ test('a stopped run keeps its rows and says it is partial', async () => {
 });
 
 test('the instructions name every check and the words that mean "not looked at"', () => {
-  for (const w of ['audit_seo', 'check_redirects', 'audit_domain_email', 'coverage', 'starts with "not"', 'failed', 'invalid', 'stoppedAtLimit', 'summaryNote', 'truncated', 'partial', '$0.26']) assert.ok(INSTRUCTIONS.includes(w), w);
-  for (const t of TOOLS) assert.ok(t.description.length < 560, `${t.name}: ${t.description.length}`);
+  for (const w of ['audit_seo', 'check_redirects', 'audit_domain_email', 'coverage', 'notChecked', 'notRead', 'notAudited', 'notAddresses', 'notRechecked', 'The "error" count under "verdicts" is different', 'failed', 'invalid', 'stoppedAtLimit', 'summaryNote', 'truncated', 'partial', '$0.26']) assert.ok(INSTRUCTIONS.includes(w), w);
+  for (const t of TOOLS) assert.ok(t.description.length < 720, `${t.name}: ${t.description.length}`);
 });
 
 test('one address written wrong does not stop the others, and is named', async () => {
@@ -138,7 +138,7 @@ test('a failed call without a summary gives the reason and nothing else', async 
 
 test('whatever is left out is counted, and the answer never grows past its limit', async () => {
   const many = Array.from({ length: 200 }, (_, i) => `not a url ${i} ${'x'.repeat(1200)}`); const a = await world({ items: [row('https://x.com/', 'ok')], summary: {} }).call('check_redirects', { urls: ['x.com', ...many.slice(1)] });
-  const l = a.json.notAddresses; assert.equal(l.at(-1), `[${199 - (l.length - 1)} more in the run]`); assert.ok(a.text.length <= MAX_RESPONSE_CHARS);
+  const l = a.json.notAddresses; assert.equal(l.at(-1), `[${199 - (l.length - 1)} more]`); assert.ok(a.text.length <= MAX_RESPONSE_CHARS);
   const list = Array.from({ length: 120 }, (_, i) => `d${i}.com`).join('\n'); const w = world(); const d = await w.call('audit_domain_email', { domains: [list] }); assert.match(d.text, /These are 120 domains, and a call takes 100\. Split the list\. Nothing was started/); assert.equal(w.seen.started.length, 0);
   const ok = world({ summary: {} }); await ok.call('audit_domain_email', { domains: ['a.com, b.com', 'a.com'] }); assert.deepEqual(ok.seen.started[0].domains, ['a.com', 'b.com']);
 });
@@ -150,4 +150,36 @@ test('a robots.txt that did not answer is not a page open to Google', async () =
 
 test('a site address that is not one is named as such', async () => {
   const r = await world().call('check_redirects', { urls: ['/old'], siteUrl: 'my shop' }); assert.match(r.text, /^"siteUrl" is not a web address/);
+});
+
+test('the cost is counted from what was read, with the prices of the run', () => {
+  const prices = { pricingInfo: { pricingPerEvent: { actorChargeEvents: { 'page-audited': { eventPriceUsd: 0.003 }, 'url-checked': { eventPriceUsd: 0.001 }, 'domain-audited': { eventPriceUsd: 0.0015 }, 'product-checked': { eventPriceUsd: 0.0006 } } } } }; const run = { id: 'r', status: 'SUCCEEDED', defaultDatasetId: 'd', ...prices };
+  const say = (n: string, s: unknown, rows: Item[] = [], args: unknown = {}, fee: boolean | 'unsure' = true) => cost(tool(n), run, s, rows, args, fee).cost;
+  assert.equal(say('audit_seo', { pagesCrawled: 11 }), 'about $0.043: 11 page(s) audited at $0.003, and $0.01 for the call'); assert.equal(say('audit_seo', { pagesCrawled: 30 }, [], {}, false), 'about $0.09: 30 page(s) audited at $0.003, and no fee for the call');
+  assert.equal(say('audit_seo', { pagesCrawled: 100 }), 'about $0.26: 100 page(s) audited at $0.003, capped at $0.25, and $0.01 for the call');
+  assert.equal(say('audit_seo', { pagesCrawled: 10 }, [], {}, 'unsure'), 'about $0.04: 10 page(s) audited at $0.003, and perhaps $0.01 for the call');
+  const s = { checked: 10, verdicts: { ok: 5, redirect_ok: 1, warning: 1, error: 3 }, notRead: { count: 2 } }; assert.match(String(say('check_redirects', s)), /^about \$0\.018: 8 address/); assert.match(String(say('check_redirects', s, [], { onlyProblems: true })), /^about \$0\.012: 2 address/);
+  assert.match(String(say('audit_domain_email', {}, [{ score: 0 }, { score: null }, { score: 80 }])), /^about \$0\.013: 2 domain/); assert.match(String(say('check_shop_prices', [{ products: 3 }, { products: 0, error: 'x' }])), /^about \$0\.0118: 3 product/);
+  assert.equal(say('audit_seo', null), undefined); assert.equal(cost(tool('audit_seo'), { ...run, pricingInfo: undefined }, { pagesCrawled: 3 }, [], {}, true).cost, undefined); // not known is not said
+  for (const t of TOOLS) assert.ok(t.billed.event, t.name);
+});
+
+test('the fee is said as it went: taken, not taken, not confirmed', async () => {
+  const prices = { pricingInfo: { pricingPerEvent: { actorChargeEvents: { 'page-audited': { eventPriceUsd: 0.003 } } } } }, run = { id: 'r', status: 'SUCCEEDED', defaultDatasetId: 'd', defaultKeyValueStoreId: 'k', ...prices };
+  const go = async (charge: GatewayDeps['charge'], items: Item[] = [{ id: 'S01', priority: 'high', url: 'https://a.com/', title: 'Missing title' }]) => JSON.parse((await runTool(tool('audit_seo'), { startUrl: 'https://a.com' }, { startRun: async () => run, waitForFinish: async () => run, getRun: async () => run, abortRun: async () => run, listItems: async () => ({ items }), getSummary: async () => ({ pagesCrawled: 2 }), charge })).content[0].text);
+  const yes = async () => ({ eventChargeLimitReached: false, chargedCount: 1 });
+  assert.match((await go(yes)).cost, /and \$0\.01 for the call$/);
+  assert.match((await go(async () => ({ eventChargeLimitReached: false, chargedCount: 0 }))).cost, /no fee for the call$/);
+  const lost = await go(async () => { throw new Error('network'); }); assert.match(lost.cost, /perhaps \$0\.01 for the call$/); assert.match(lost.notice, /could not be confirmed/);
+  assert.match((await go(yes, [])).cost, /no fee for the call$/);
+  const huge = await go(yes, [{ id: 'S01', priority: 'high', url: 'x', list: 'y', title: 'z', detail: Array.from({ length: 9000 }, (_, i) => `long detail ${i}`) }]); assert.equal(huge.results.length, 0); assert.match(huge.cost, /no fee for the call$/);
+});
+
+test('no call is large enough to meet its own spending limit', async () => {
+  const w = world({ summary: {} }); await w.call('audit_seo', { startUrl: 'https://a.com', maxPages: AUDIT_LIMIT }); assert.equal(w.seen.started[0].maxPages, AUDIT_LIMIT); assert.ok(AUDIT_LIMIT * 0.003 < 0.25); assert.equal(w.seen.started[0].readBlockedPages, false);
+  await w.call('check_shop_prices', { shops: ['https://a.com', 'https://b.com', 'https://c.com'], maxProductsPerShop: 250 }); assert.equal(w.seen.started[1].maxProductsPerShop, 133); assert.ok(SHOP_LIMIT * 0.0006 < 0.25);
+});
+
+test('one domain written in several ways is one domain', async () => {
+  const w = world({ summary: {} }); await w.call('audit_domain_email', { domains: Array.from({ length: 60 }, (_, i) => `d${i}.com www.D${i}.com https://www.d${i}.com/x me@d${i}.com`) }); assert.equal((w.seen.started[0].domains as string[]).length, 60); assert.equal((w.seen.started[0].domains as string[])[0], 'd0.com');
 });

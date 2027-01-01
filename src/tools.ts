@@ -17,6 +17,7 @@ export interface ToolDef {
   show?: (args: any) => number; // rows in the answer, when fewer than maxItems
   summary?: (summary: any) => Item; // parts of the Actor's SUMMARY record the answer starts with
   summaryKey?: string; // where the Actor writes it, when not under SUMMARY
+  billed: { event: string; what: string; count: (summary: any, rows: Item[], args: any) => number | undefined }; // what the Actor charges for
   check?: (args: any) => string | undefined; // what is wrong with the arguments, said before a paid run starts
   unused?: (args: any) => string[]; // arguments left out of the run: one bad address must not stop the others, nor vanish
   words?: [string, string][]; // the Actor's messages name the fields of its form; the caller only knows the arguments of the tool
@@ -39,8 +40,13 @@ export function address(raw: string, site?: string): string | null {
   } catch { return null; }
 }
 export const DOMAIN_LIMIT = 100;
-/** One string can hold a whole pasted list. */
-const names = (domains: string[]): string[] => [...new Set(domains.flatMap((d) => d.split(/[\s,;]+/)).filter(Boolean))];
+/** At $0.003 a page, more than 83 pages reach the spending limit of a call, and Apify may stop the run before it writes its summary. */
+export const AUDIT_LIMIT = 80;
+/** The same for shops: 400 variants at $0.0006, shared between the stores of one call. */
+export const SHOP_LIMIT = 400;
+const bare = (d: string): string => d.toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^[^/]*@/, '').replace(/[/?#:].*$/, '').replace(/^www\./, '').replace(/\.$/, '');
+/** One string can hold a whole pasted list. The Actor audits "example.com" and "www.example.com" once, so they count once. */
+const names = (domains: string[]): string[] => { const met = new Set<string>(); return domains.flatMap((d) => d.split(/[\s,;]+/)).filter((d) => { const k = bare(d) || d; return d && !met.has(k) && met.add(k); }); };
 /** Only the parts that are not empty: they say what went wrong. */
 const some = (s: any, keys: string[]): Item => Object.fromEntries(keys.filter((k) => (Array.isArray(s?.[k]) ? s[k].length : s?.[k])).map((k) => [k, s[k]]));
 export const cap = (n: number | undefined, def: number, max: number) => Math.max(1, Math.min(n ?? def, max));
@@ -51,19 +57,22 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'audit_seo',
     title: 'Technical SEO audit',
-    description: 'Crawl one website and return what to repair, grouped by cause and most urgent first: broken internal links, missing or duplicate titles and meta descriptions, canonical, noindex, H1 and image alt text. Called again on the same site, it also says what is new and what is resolved since the previous call. "coverage" lists what could not be read.',
+    description: 'Crawl one website, its sitemap included, and return what to repair, grouped by cause and most urgent first: broken internal links, chains of redirects, robots.txt or noindex on pages the sitemap lists, missing or duplicate titles and meta descriptions, canonical, hreflang, structured data that cannot be read, pages no link leads to, H1 and image alt text. Called again on the same site, it also says what is new and what is resolved since the previous call. "coverage" lists what could not be read, pages closed by robots.txt among them.',
     actor: 'cardine-labs/seo-site-auditor',
+    billed: { event: 'page-audited', what: 'page(s) audited', count: (s) => s?.pagesCrawled },
     shape: {
       startUrl: z.string().url().describe('Home page or section to audit, including https://'),
-      maxPages: z.number().int().min(1).max(100).optional().describe('Pages to crawl, 1-100 (default 30)'),
+      maxPages: z.number().int().min(1).max(AUDIT_LIMIT).optional().describe(`Pages to crawl, 1-${AUDIT_LIMIT} (default 30)`),
+      readBlockedPages: z.boolean().optional().describe('Also read the pages that robots.txt closes. Only for a site the user looks after: ask when it is not clear (default false)'),
       maxFindings: z.number().int().min(1).max(300).optional().describe('Single findings, one per page, to list after the grouped ones, 1-300 (default 60)'),
     },
     // A state key of its own: a question in a chat must not use up the news of a scheduled audit of the same site.
-    buildInput: (a) => ({ startUrls: [{ url: a.startUrl }], maxPages: cap(a.maxPages, 30, 100), stateKey: `mcp-${new URL(a.startUrl).host.replace(/[^a-z0-9]/gi, '-')}` }),
+    buildInput: (a) => ({ startUrls: [{ url: a.startUrl }], maxPages: cap(a.maxPages, 30, AUDIT_LIMIT), readBlockedPages: a.readBlockedPages ?? false, stateKey: `mcp-${new URL(a.startUrl).host.replace(/[^a-z0-9]/gi, '-')}` }),
     maxItems: () => 2000,
     show: (a) => cap(a.maxFindings, 60, 300),
     order: (x, y) => rank(PRIORITY, x.priority) - rank(PRIORITY, y.priority) || Number(y.isNew === true) - Number(x.isNew === true),
-    pick: (i) => keep(i, ['priority', 'id', 'title', 'url', 'detail', 'isNew']),
+    words: [['turn on "Read blocked pages"', 'set "readBlockedPages" to true']],
+    pick: (i) => keep(i, ['priority', 'id', 'title', 'url', 'detail', 'leadsTo', 'hops', 'isNew']),
     summary: (s) => keep(s, ['site', 'pagesCrawled', 'maxPages', 'issues', 'sinceLastRun', 'toDoTotal', 'toDo', 'coverage']),
   },
   {
@@ -71,12 +80,14 @@ export const TOOLS: ToolDef[] = [
     title: 'Check redirects and URL status',
     description: 'Check that addresses answer and that old addresses lead to the right new page, for example after a site migration or a redesign. Follows every redirect and returns what to repair, grouped by cause: dead pages, loops, chains, wrong destination, temporary redirects, final pages with noindex or closed by robots.txt. Give "urls", a "redirectMap" or a "sitemapUrl".',
     actor: 'cardine-labs/url-status-redirect-checker',
+    // What nobody could read is not charged; with onlyProblems, fine addresses are not either.
+    billed: { event: 'url-checked', what: 'address(es) checked', count: (s, _r, a) => s?.verdicts && (a.onlyProblems ? s.verdicts.warning + s.verdicts.error : s.checked) - (s.notRead?.count ?? 0) },
     shape: {
       urls: z.array(z.string().min(1)).max(200).optional().describe('Addresses to check (up to 200)'),
       redirectMap: z.array(z.string().min(1)).max(250).optional().describe('Expected redirects, one line each: "old URL -> new URL". Lines of a CSV exported by Shopify, BigCommerce or the WordPress plugins Redirection, Rank Math and Yoast are read as they are: keep the header line'),
       siteUrl: z.string().optional().describe('Site address, needed when the lines hold only paths such as /old,/new. Write it as visitors see it, with www. if the site uses it'),
       sitemapUrl: z.string().url().optional().describe('XML sitemap whose addresses are checked too'),
-      maxUrls: z.number().int().min(1).max(200).optional().describe('Addresses to check, 1-200 (default 100). This is also the cost: $0.001 each'),
+      maxUrls: z.number().int().min(1).max(200).optional().describe('Addresses to check, 1-200 (default 100). Each costs $0.001, plus $0.01 for the call'),
       onlyProblems: z.boolean().optional().describe('Return only addresses with a problem; the others are counted and not charged (default false)'),
     },
     check: (a) => {
@@ -86,7 +97,7 @@ export const TOOLS: ToolDef[] = [
       return `None of the "urls" is a web address${a.urls.some((u: string) => /^[/?]/.test(u.trim())) ? '. Paths such as "/old" need "siteUrl"' : ''}.`;
     },
     unused: (a) => (a.urls ?? []).filter((u: string) => !address(u, a.siteUrl)),
-    words: [['"Max URLs from the sitemap"', '"maxUrls" (200 at most: run the Actor itself for more)'], ['"Max URLs per run"', '"maxUrls" (200 at most: run the Actor itself for more)'], ['See SUMMARY.sitemapNotes', 'See "summary"'], ['"Site address"', '"siteUrl"'], ['All of them are in the SUMMARY record', 'They are in "summary"']],
+    words: [['"Max URLs from the sitemap"', '"maxUrls" (200 at most: run the Actor itself for more)'], ['"Max URLs per run"', '"maxUrls" (200 at most: run the Actor itself for more)'], ['See SUMMARY.sitemapNotes', 'See "summary"'], ['"Site address"', '"siteUrl"'], ['All of them are in the SUMMARY record', 'The first ones are in "summary"']],
     buildInput: (a) => {
       const max = cap(a.maxUrls, 100, 200);
       return { urls: (a.urls ?? []).flatMap((u: string) => { const url = address(u, a.siteUrl); return url ? [{ url }] : []; }), redirectMap: a.redirectMap, siteUrl: a.siteUrl, sitemapUrl: a.sitemapUrl, maxSitemapUrls: max, maxUrls: max, onlyProblems: a.onlyProblems ?? false, perHostDelayMs: 250, maxConcurrency: 10, timeoutSecs: 10 };
@@ -109,6 +120,7 @@ export const TOOLS: ToolDef[] = [
     title: 'Audit SPF, DKIM, DMARC and domain expiry',
     description: 'Audit the DNS and email settings of a list of domains, for example all the sites of your clients: SPF (lookup limit, broken or unregistered includes), DKIM, DMARC, MX, MTA-STS, CAA, domain expiry and TLS certificate, each important finding with its fix, the minor ones by code. Worst domains first. Called again, it also says what changed since the previous call.',
     actor: 'cardine-labs/domain-email-dns-audit',
+    billed: { event: 'domain-audited', what: 'domain(s) audited', count: (_s, rows) => rows.filter((r) => r.score !== null && r.score !== undefined).length },
     shape: {
       domains: z.array(z.string().min(1)).min(1).max(DOMAIN_LIMIT).describe(`Domains such as "example.com" (1-${DOMAIN_LIMIT}). Web and email addresses are accepted`),
       dkimSelectors: z.array(z.string()).max(10).optional().describe('Your own DKIM selectors, for example "s1". 18 common ones are always tried'),
@@ -135,6 +147,7 @@ export const TOOLS: ToolDef[] = [
     title: 'Crawl website to Markdown',
     description: 'Crawl a docs site or website and return each page as clean Markdown with its URL and title, ready for RAG or for answering questions about the site. Stays on the same domain.',
     actor: 'cardine-labs/md-crawler-rag',
+    billed: { event: 'page-processed', what: 'page(s) crawled', count: (s) => s?.pages },
     shape: {
       startUrls: urlList('Pages to start crawling from'),
       maxPages: z.number().int().min(1).max(50).optional().describe('Pages to crawl, 1-50 (default 10)'),
@@ -151,6 +164,7 @@ export const TOOLS: ToolDef[] = [
     title: 'Detect tech stack',
     description: 'Find what websites run: CMS, ecommerce platform, analytics, tag managers, frameworks, CDN, hosting, cookie consent and payments, with the evidence and confidence for each detection.',
     actor: 'cardine-labs/tech-stack-detector',
+    billed: { event: 'site-analyzed', what: 'site(s) analyzed', count: (_s, rows) => rows.filter((r) => !r.error).length },
     shape: { urls: urlList('Websites to analyze') },
     buildInput: (a) => ({ urls: urls(a.urls), maxSites: URL_LIMIT, onlyChanges: false }),
     maxItems: () => URL_LIMIT,
@@ -161,11 +175,12 @@ export const TOOLS: ToolDef[] = [
     title: 'Check Shopify or WooCommerce prices',
     description: 'Read the product variants of public Shopify or WooCommerce stores: price, compare-at price, SKU and stock. Useful to compare competitor prices or check availability.',
     actor: 'cardine-labs/shop-price-monitor',
+    billed: { event: 'product-checked', what: 'product variant(s)', count: (s) => (Array.isArray(s) ? s.reduce((n: number, x: any) => n + (x.products ?? 0), 0) : undefined) },
     shape: {
       shops: urlList('Store home pages'),
-      maxProductsPerShop: z.number().int().min(1).max(250).optional().describe('Products per store, 1-250 (default 50)'),
+      maxProductsPerShop: z.number().int().min(1).max(250).optional().describe(`Product variants per store, 1-250 (default 50). One call reads ${SHOP_LIMIT} at most, shared between the stores`),
     },
-    buildInput: (a) => ({ shops: urls(a.shops), maxProductsPerShop: cap(a.maxProductsPerShop, 50, 250), onlyChanges: false }),
+    buildInput: (a) => ({ shops: urls(a.shops), maxProductsPerShop: Math.min(cap(a.maxProductsPerShop, 50, 250), Math.floor(SHOP_LIMIT / Math.min(a.shops.length, URL_LIMIT))), onlyChanges: false }),
     maxItems: () => 1000,
     pick: (i) => keep(i, ['shop', 'title', 'variant', 'sku', 'price', 'compareAt', 'currency', 'available', 'url']),
     summary: (s) => ({ shops: list(s).map((x) => ({ ...keep(x, ['shop', 'platform', 'products', 'error']), ...(x.partial ? { partial: true } : {}) })) }),
@@ -175,6 +190,7 @@ export const TOOLS: ToolDef[] = [
     title: 'Read RSS and Atom feeds',
     description: 'Read RSS and Atom feeds and return the latest articles, with the same story from different outlets merged. Optional keyword include and exclude filters.',
     actor: 'cardine-labs/news-feed-monitor',
+    billed: { event: 'article-delivered', what: 'article(s)', count: (s) => s?.delivered },
     shape: {
       feeds: urlList('Feed URLs'),
       include: z.array(z.string()).max(20).optional().describe('Keep only articles containing any of these words'),
@@ -191,6 +207,7 @@ export const TOOLS: ToolDef[] = [
     title: 'Search company job openings',
     description: 'List open roles from company career pages on Greenhouse, Lever and Ashby: title, location, remote, department, seniority, salary when listed and apply URL. Companies are given as "greenhouse:stripe", "lever:netflix" or "ashby:ramp".',
     actor: 'cardine-labs/jobs-aggregator-eu',
+    billed: { event: 'job-delivered', what: 'job(s)', count: (s) => s?.delivered },
     shape: {
       companies: z.array(z.string().regex(/^(greenhouse|lever|ashby):[A-Za-z0-9_.-]+$/)).min(1).max(20).describe('Companies as "<ats>:<board>", e.g. "greenhouse:stripe" (1-20)'),
       keywords: z.array(z.string()).max(10).optional().describe('Keep only roles with any of these words in the title, department or description'),
@@ -213,7 +230,7 @@ const clip = (s: string, n = 400): string => (s.length > n ? `${s.slice(0, n)}[c
 
 /** Shortens the lists inside a summary, never in silence: what was dropped is counted in the list itself. */
 export function fit(value: Item, max = MAX_SUMMARY_CHARS): Item {
-  const cut = (v: unknown, n: number): unknown => (typeof v === 'string' ? clip(v) : Array.isArray(v) ? [...v.slice(0, n).map((x) => cut(x, n)), ...(v.length > n ? [`[${v.length - n} more in the run]`] : [])]
+  const cut = (v: unknown, n: number): unknown => (typeof v === 'string' ? clip(v) : Array.isArray(v) ? [...v.slice(0, n).map((x) => cut(x, n)), ...(v.length > n ? [`[${v.length - n} more]`] : [])]
     : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cut(x, n)])) : v);
   let out = value;
   for (const n of [50, 30, 20, 12, 8, 5, 3, 1]) { if (JSON.stringify(out).length <= max) return out; out = cut(value, n) as Item; }

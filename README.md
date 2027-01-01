@@ -70,13 +70,15 @@ The server speaks MCP over Streamable HTTP and runs on Apify in **Standby mode**
 
 | Tool | What it answers | Main inputs | Actor behind it |
 |---|---|---|---|
-| `audit_seo` | What is broken on this site: broken links, titles, descriptions, canonical, noindex, H1, alt text. One line per cause | `startUrl`, `maxPages` 1-100 (default 30), `maxFindings` 1-300 (default 60) | [SEO Site Audit & Broken Link Checker](https://apify.com/cardine-labs/seo-site-auditor) |
+| `audit_seo` | What is broken on this site: broken links, redirect chains, sitemap, robots.txt, noindex, canonical, hreflang, titles, descriptions, structured data, H1, alt text. One line per cause | `startUrl`, `maxPages` 1-80 (default 30), `readBlockedPages`, `maxFindings` 1-300 (default 60) | [SEO Site Audit & Broken Link Checker](https://apify.com/cardine-labs/seo-site-auditor) |
 | `check_redirects` | Do old addresses reach the right page: dead pages, loops, chains, wrong target, noindex or robots.txt on the final page | `urls`, `redirectMap`, `sitemapUrl`, `siteUrl`, `maxUrls` 1-200 (default 100), `onlyProblems` | [URL Status Checker & Redirect Checker](https://apify.com/cardine-labs/url-status-redirect-checker) |
 | `audit_domain_email` | SPF, DKIM, DMARC, MX, certificate and expiry of a list of domains, worst first. Important findings come with the fix, minor ones by code | `domains` (1-100), `dkimSelectors` | [SPF, DKIM & DMARC Checker](https://apify.com/cardine-labs/domain-email-dns-audit) |
 
 `redirectMap` takes lines such as `/old -> /new`, or the lines of a CSV exported by Shopify, BigCommerce or the WordPress plugins Redirection, Rank Math and Yoast. Keep the header line.
 
-`audit_seo` and `audit_domain_email` remember the previous call on the same site or domain. The second time, `sinceLastRun` names what is resolved, and what is new is marked. The memory is kept in your own Apify storage, apart from the one of your scheduled runs.
+`audit_seo` and `audit_domain_email` remember the previous call on the same site or domain. The second time, `sinceLastRun` says what changed: `audit_seo` names what is new and what is resolved. The memory is kept in your own Apify storage, apart from the one of your scheduled runs.
+
+On a [test shop with 16 planted SEO faults](https://github.com/zhuyansen/agent-skills-hub/blob/main/ops/seo-runs/RESULTS.md), built by others, `audit_seo` finds 12 as a visitor and 16 with `readBlockedPages`: robots.txt closes the two pages with the other four, and the answer says so. We counted them ourselves on 1 January 2027.
 
 **Web data**
 
@@ -84,7 +86,7 @@ The server speaks MCP over Streamable HTTP and runs on Apify in **Standby mode**
 |---|---|---|---|
 | `crawl_to_markdown` | Pages as clean Markdown | `startUrls` (up to 10), `maxPages` 1-50 (default 10), `maxDepth` 0-3 | [Website to Markdown Crawler](https://apify.com/cardine-labs/md-crawler-rag) |
 | `detect_tech_stack` | CMS, shop platform, analytics, CDN, hosting, with the evidence | `urls` (up to 10) | [Tech Stack Detector](https://apify.com/cardine-labs/tech-stack-detector) |
-| `check_shop_prices` | Price, compare-at price, SKU and stock of Shopify and WooCommerce stores | `shops` (up to 10), `maxProductsPerShop` 1-250 (default 50) | [Shopify & WooCommerce Price Tracker](https://apify.com/cardine-labs/shop-price-monitor) |
+| `check_shop_prices` | Price, compare-at price, SKU and stock of Shopify and WooCommerce stores | `shops` (up to 10), `maxProductsPerShop` 1-250 (default 50), 400 variants in all | [Shopify & WooCommerce Price Tracker](https://apify.com/cardine-labs/shop-price-monitor) |
 | `read_news_feeds` | Latest articles of RSS and Atom feeds, duplicates merged | `feeds` (up to 10), `include`, `exclude`, `maxArticles` 1-100 (default 30) | [RSS & Atom Feed Monitor](https://apify.com/cardine-labs/news-feed-monitor) |
 | `search_company_jobs` | Open roles on Greenhouse, Lever and Ashby | `companies` such as `greenhouse:stripe` (1-20), `keywords`, `locations`, `remoteOnly`, `maxJobs` 1-200 (default 50) | [Greenhouse, Lever & Ashby Jobs Scraper](https://apify.com/cardine-labs/jobs-aggregator-eu) |
 
@@ -121,14 +123,14 @@ This is `check_redirects` on three lines of a Shopify export, checked on our own
 (Shortened: the full answer also has the rows of the two good addresses, more fields in each row, and the link to the run.)
 
 - `message` and `summary` come first. `results` holds the single rows, most urgent first.
-- What nobody looked at is named: `notChecked`, `notRead`, `coverage`, `mapLinesLeftOut`, and `failed` or `error` for a source that did not answer. With a limit of 200, a large sitemap gave "Not checked: 529 address(es) of the sitemap, 5 sitemap file(s)".
+- In the three checks, what nobody looked at is named: `notChecked`, `notRead`, `coverage`, `mapLinesLeftOut`, and `failed` or `error` for a source that did not answer. With a limit of 200, a large sitemap gave "Not checked: 529 address(es) of the sitemap, 5 sitemap file(s)".
 - An answer stops at 60,000 characters. When rows are left out, `truncated` says how many are shown and how many there are.
 
 ## How much does it cost?
 
 - **$0.01 per tool call** for this server. This fee is not taken when the answer has no rows, or only partial ones because the run failed or was stopped.
 - **Plus the Actor behind the tool**, at its Store price: $3 per 1,000 pages audited, $1 per 1,000 addresses checked, $1.50 per 1,000 domains, $0.80 per 1,000 pages crawled, $1.50 per 1,000 sites analyzed, $0.60 per 1,000 product variants, $0.50 per 1,000 articles, $1 per 1,000 jobs.
-  It is due for what was read, also when nothing is wrong: 30 pages without a fault cost $0.09.
+  The three checks charge for what was read, also when nothing is wrong: 30 pages without a fault cost $0.09. With `onlyProblems`, fine addresses are free. Feeds and job boards charge for what they return.
 - **Each Actor run is capped at $0.25**, so a call never costs more than **$0.26**.
 
 | Call | Cost |
@@ -138,7 +140,7 @@ This is `check_redirects` on three lines of a Shopify export, checked on our own
 | Audit 40 domains | $0.01 + 40 × $0.0015 = $0.07 |
 | Crawl 20 pages | $0.01 + 20 × $0.0008 = $0.03 |
 
-Apify's free plan includes $5 of credit a month.
+The answer says what the call cost, for example `"cost": "about $0.043: 11 page(s) audited at $0.003, and $0.01 for the call"`. A partial answer has no `cost`: the run behind the link shows it. Apify's free plan includes $5 of credit a month.
 
 ## What this server does not do
 
@@ -147,7 +149,7 @@ Apify's free plan includes $5 of credit a month.
 - **No JavaScript rendering.** Crawler, SEO audit and tech detection read the HTML the server sends.
 - **No long jobs.** Each call waits up to 4 minutes. If a run is still going after that, the server aborts it and returns the rows saved so far, marked `partial`, without its $0.01 fee. `audit_seo` saves its rows at the end, so a stopped audit returns none: ask for fewer pages. If you disconnect, the run is stopped too. Work already done by the Actor is still billed, up to $0.25. For bigger jobs or a weekly schedule, run the Actors directly.
 
-The tools read public data only: public pages, with robots.txt respected by the crawler and the SEO audit, public DNS and registry data, public shop endpoints, feeds and public job boards. If what you collect contains personal data, you need a legal basis for it. This is general information, not legal advice.
+The tools read public data only: public pages, with robots.txt respected by the crawler and the SEO audit (the start page is always read, and `readBlockedPages` lifts the rule for your own site), public DNS and registry data, public shop endpoints, feeds and public job boards. If what you collect contains personal data, you need a legal basis for it. This is general information, not legal advice.
 
 ## Troubleshooting
 
@@ -163,7 +165,7 @@ The tools read public data only: public pages, with robots.txt respected by the 
 
 **Do you see my data?** Runs and results stay in your Apify account. The server passes your request to the Actor and the result to your client, and keeps no copy.
 
-**Can an agent use it without an Apify account?** Apify sells [prepaid tokens](https://docs.apify.com/agents/payments.md) to agents, from $1, paid in stablecoins or with a US card. They last 14 days, and Apify calls the feature experimental. Its documentation says that they run every Actor with limited permissions, and ours all have them. We have not tried one ourselves.
+**Can an agent use it without an Apify account?** Apify sells [prepaid tokens](https://docs.apify.com/agents/payments.md) to agents, from $1, paid in stablecoins or with a US card. They last 14 days, and Apify calls the feature experimental. Its documentation says that they run every Actor with limited permissions. On 1 January 2027 this server and its eight Actors were all set that way. We have not tried one ourselves.
 
 **Can it watch a site every week?** Not by itself: it answers when you ask. Schedule the Actors in Apify for that.
 
