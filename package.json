@@ -1,7 +1,7 @@
 {
   "name": "cardine-labs-web-tools-mcp",
-  "version": "0.1.0",
-  "description": "MCP server on Apify Standby: crawl to Markdown, SEO audit, tech stack, shop prices, RSS feeds and company jobs as tools for AI agents.",
+  "version": "0.2.0",
+  "description": "MCP server on Apify Standby: SEO audit, redirect checks, SPF and DMARC of many domains, and five web data tools.",
   "type": "module",
   "license": "MIT",
   "author": "Cardine Labs",
@@ -20,5 +20,7 @@
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0"
   },
-  "engines": { "node": ">=22.18" }
+  "engines": {
+    "node": ">=22.18"
+  }
 }

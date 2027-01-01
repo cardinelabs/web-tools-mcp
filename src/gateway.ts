@@ -3,9 +3,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { TOOLS, formatResult, type ToolDef } from './tools.ts';
+import { TOOLS, about, fit, formatResult, type Item, type ToolDef } from './tools.ts';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 export const MAX_INNER_RUN_CHARGE_USD = 0.25; // spending cap passed to the inner actor run only; excludes the gateway fee
 export const TOOL_CALL_FEE_USD = 0.01; // gateway pay-per-event fee for tool-call
 export const MAX_TOTAL_CALL_COST_USD = MAX_INNER_RUN_CHARGE_USD + TOOL_CALL_FEE_USD;
@@ -15,7 +15,14 @@ export const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
 // Matches @apify/consts ACTOR_JOB_TERMINAL_STATUSES.
 const TERMINAL_STATUSES = new Set(['SUCCEEDED', 'FAILED', 'TIMED-OUT', 'ABORTED']);
 
-export const INFO = `Cardine Labs Web Tools ${VERSION}. MCP endpoint: POST /mcp (Streamable HTTP). Tools: ${TOOLS.map((t) => t.name).join(', ')}.`;
+// Read by the client before it picks a tool.
+export const INSTRUCTIONS = `Website checks and web data. Every tool runs an Actor in the user's own Apify account and costs money: at most $${MAX_TOTAL_CALL_COST_USD.toFixed(2)} per call, $0.10 for a site audit of 30 pages. Say so before many calls or large ones.
+- audit_seo: what is broken on one site. check_redirects: do old addresses lead to the right pages, for example after a migration. audit_domain_email: SPF, DKIM, DMARC, expiry and certificate for a list of domains.
+- Start from "message" and "summary"; "results" holds the single rows. An empty "results" means that nothing was found in what was read: "summary" says how much that was, and which sources failed.
+- Some parts of an answer name what nobody looked at: "coverage", "failed", "error", "invalid", "partial", "stoppedAtLimit", "truncated", "mapLinesLeftOut", "badRedirectMapLines", "sitemapNotes", "summaryNote", and every name that starts with "not". Report it as not checked, never as fine.
+- "sinceLastRun", in audit_seo and audit_domain_email, compares with the previous call of the same tool on the same site or domain. Scheduled runs of those two Actors keep a history of their own.`;
+
+export const INFO = `Cardine Labs Website Checks ${VERSION}. MCP endpoint: POST /mcp (Streamable HTTP). Tools: ${TOOLS.map((t) => t.name).join(', ')}.`;
 
 export type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
 const text = (t: string, isError = false): ToolResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError } : {}) });
@@ -25,6 +32,7 @@ export interface RunLike {
   status: string;
   statusMessage?: string;
   defaultDatasetId: string;
+  defaultKeyValueStoreId?: string;
 }
 
 export interface ChargeResultLike {
@@ -37,7 +45,8 @@ export interface GatewayDeps {
   waitForFinish: (runId: string, options: { waitSecs: number }) => Promise<RunLike>;
   getRun: (runId: string) => Promise<RunLike | undefined>;
   abortRun: (runId: string) => Promise<RunLike>;
-  listItems: (datasetId: string, options: { limit: number; clean: true }) => Promise<{ items: unknown[] }>;
+  listItems: (datasetId: string, options: { limit: number; clean: true }) => Promise<{ items: unknown[]; total?: number }>;
+  getSummary?: (storeId: string, key: string) => Promise<unknown>;
   charge: (options: { eventName: string; idempotencyKey: string; requestId?: string }) => Promise<ChargeResultLike>;
   logWarn?: (message: string) => void;
   waitMs?: number; // hard deadline, shortened in tests
@@ -136,6 +145,9 @@ export async function runTool(
   const signal = ctx.signal ?? new AbortController().signal;
   if (signal.aborted) return text(`${tool.actor} was cancelled before starting. ${NO_FEE}`, true);
 
+  const wrong = tool.check?.(args);
+  if (wrong) return text(`${wrong} Nothing was started or charged.`, true);
+
   // A disconnect does not interrupt the start: the run id is needed to stop the run.
   let run = await deps.startRun(tool.actor, tool.buildInput(args), { maxTotalChargeUsd: MAX_INNER_RUN_CHARGE_USD });
   const runUrl = `https://console.apify.com/view/runs/${run.id}`;
@@ -178,24 +190,36 @@ export async function runTool(
     stopNote = `The gateway tried to stop the run because ${stoppedBecause}, but could not confirm it. The run may still add charges, up to ${usd(MAX_INNER_RUN_CHARGE_USD)}: check it at ${runUrl}. ${NO_FEE}`;
   }
 
-  let items: Record<string, unknown>[];
+  let items: Item[];
+  let total: number;
   try {
-    items = (await deps.listItems(run.defaultDatasetId, { limit: tool.maxItems(args), clean: true })).items as Record<string, unknown>[];
+    const page = await deps.listItems(run.defaultDatasetId, { limit: tool.maxItems(args), clean: true });
+    items = page.items as Item[]; total = Math.max(page.total ?? 0, items.length);
   } catch (e) {
     return text(`The results of ${tool.actor} could not be read: ${(e as Error).message}. ${stopNote || `${NO_FEE} They are saved in the run.`} Details: ${runUrl}`, true);
   }
+  // The summary helps to read the rows, but the rows are worth having without it.
+  let summary: unknown = null;
+  let summaryNote: Item = {};
+  if (tool.summary && deps.getSummary && run.defaultKeyValueStoreId) {
+    try { summary = await deps.getSummary(run.defaultKeyValueStoreId, tool.summaryKey ?? 'SUMMARY'); }
+    catch (e) { deps.logWarn?.(`Summary of run ${run.id} not read: ${(e as Error).message}`); }
+    if (!summary) summaryNote = { summaryNote: 'The summary of this run could not be read: what was not checked is not listed here. Open the run.' };
+  }
+  const told = { ...about(tool, run.statusMessage, summary, args), ...summaryNote };
   if (signal.aborted) return cancelledAnswer();
 
   if (run.status !== 'SUCCEEDED') {
     if (items.length === 0) {
-      return text(`The ${tool.actor} run ended with status ${run.status} and returned no results.${run.statusMessage ? ` Reason: ${run.statusMessage}` : ''}${stopNote ? ` ${stopNote}` : ''} Details: ${runUrl}`, true);
+      const { message, summaryNote: _, ...rest } = told as Item; // nothing was read: the reason says it all
+      return text(`The ${tool.actor} run ended with status ${run.status} and returned no results.${message ? ` Reason: ${message}` : ''}${stopNote ? ` ${stopNote}` : ''} Details: ${runUrl}${Object.keys(rest).length ? `\n${JSON.stringify(fit(rest, 8_000))}` : ''}`, true);
     }
     // The caller already paid the inner Actor for these items: hand them over, without the gateway fee.
-    return text(formatResult(tool, items, runUrl, { partial: true, runStatus: run.status, notice: stopNote || `The run did not succeed: results may be partial. ${NO_FEE}` }));
+    return text(formatResult(tool, items, runUrl, { partial: true, runStatus: run.status, notice: stopNote || `The run did not succeed: results may be partial. ${NO_FEE}`, ...told }, args, total));
   }
 
   // Formatted before charging: a formatting error must never cost money.
-  const answer = formatResult(tool, items, runUrl);
+  const answer = formatResult(tool, items, runUrl, told, args, total);
   if ((JSON.parse(answer) as { results: unknown[] }).results.length === 0) return text(answer); // nothing to show, nothing to pay
   let notice = '';
   try {
@@ -206,11 +230,11 @@ export async function runTool(
     deps.logWarn?.(`Charge not confirmed for run ${run.id}: ${(e as Error).message}`);
     notice = `The ${usd(TOOL_CALL_FEE_USD)} gateway fee could not be confirmed and will not be tried again.`;
   }
-  return text(notice ? formatResult(tool, items, runUrl, { notice }) : answer);
+  return text(notice ? formatResult(tool, items, runUrl, { notice, ...told }, args, total) : answer);
 }
 
 export function buildServer(deps: GatewayDeps, ctx: RunCallContext = {}): McpServer {
-  const server = new McpServer({ name: 'cardine-labs-web-tools', version: VERSION });
+  const server = new McpServer({ name: 'cardine-labs-web-tools', version: VERSION }, { instructions: INSTRUCTIONS });
   for (const tool of TOOLS) {
     server.registerTool(
       tool.name,

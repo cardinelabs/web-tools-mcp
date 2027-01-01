@@ -1,12 +1,12 @@
 # Security policy
 
-Web Data Tools MCP Server runs Cardine Labs Actors in your own Apify account with your token and a spending cap per call, so we treat any way to leak that token, exceed the cap or make a tool reach places it should not as a security bug.
+This server runs Cardine Labs Actors in your own Apify account with your token and a spending cap per call, so we treat any way to leak that token, exceed the cap or make a tool reach places it should not as a security bug.
 
 ## Supported versions
 
 | Version | Supported |
 | --- | --- |
-| 0.1.x (latest) | yes |
+| 0.2.x (latest) | yes |
 
 ## Reporting a vulnerability
 

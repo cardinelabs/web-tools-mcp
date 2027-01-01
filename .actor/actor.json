@@ -1,8 +1,8 @@
 {
   "actorSpecification": 1,
   "name": "web-tools-mcp",
-  "title": "Web Data Tools MCP Server for Claude & Cursor",
-  "description": "MCP server for AI agents: crawl sites to Markdown, technical SEO audit, tech stack detection, Shopify and WooCommerce prices, RSS feeds and company job openings.",
+  "title": "Website Checks MCP Server: SEO Audit, Redirects, SPF & DMARC",
+  "description": "MCP server for people who look after websites: SEO audit, redirect and URL status checks, SPF, DKIM and DMARC of a list of domains, plus crawl to Markdown, tech stack, shop prices, RSS feeds and company jobs.",
   "version": "0.1",
   "input": "./input_schema.json",
   "dockerfile": "../Dockerfile",

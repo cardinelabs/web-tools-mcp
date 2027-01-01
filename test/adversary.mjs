@@ -581,7 +581,7 @@ async function main() {
       const list = await callMcp(gw.port, 'tools/list', {});
       assert.equal(list.statusCode, 200, `expected 200 tools/list, got ${list.statusCode}`);
       const names = (list.json?.result?.tools ?? []).map((t) => t.name);
-      assert.equal(names.length, 6, `expected 6 tools, got ${names.length}`);
+      assert.equal(names.length, 8, `expected 8 tools, got ${names.length}`);
       return `6 tools listed`;
     }, results);
 

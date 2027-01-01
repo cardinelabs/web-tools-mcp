@@ -1,5 +1,5 @@
-// Cardine Labs Web Tools: an MCP server that runs on Apify in Standby mode and exposes
-// six Cardine Labs actors as tools. Clients connect to <standby-url>/mcp with their Apify token;
+// Cardine Labs Website Checks: an MCP server that runs on Apify in Standby mode and exposes
+// eight Cardine Labs actors as tools. Clients connect to <standby-url>/mcp with their Apify token;
 // every run happens in the caller's own Apify account.
 import { createServer } from 'node:http';
 import { Actor } from 'apify';
@@ -16,6 +16,7 @@ const deps: GatewayDeps = {
   getRun: (runId) => Actor.apifyClient.run(runId).get(),
   abortRun: (runId) => Actor.apifyClient.run(runId).abort(),
   listItems: (datasetId, options) => Actor.apifyClient.dataset(datasetId).listItems(options),
+  getSummary: async (storeId, key) => (await Actor.apifyClient.keyValueStore(storeId).getRecord(key))?.value ?? null,
   charge: (options) => Actor.charge(options),
   logWarn: (message) => console.warn(message),
 };
